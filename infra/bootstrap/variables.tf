@@ -16,6 +16,16 @@ variable "github_repo" {
   default     = "EdXachatryan/retail-store-aws"
 }
 
+variable "github_owner_id" {
+  description = "Immutable numeric ID of the repository owner (gh api users/<owner> -q .id)"
+  type        = string
+}
+
+variable "github_repo_id" {
+  description = "Immutable numeric ID of the repository (gh api repos/<owner>/<repo> -q .id)"
+  type        = string
+}
+
 variable "domain" {
   description = "Domain of the store. A public Route53 zone with this name must already exist."
   type        = string

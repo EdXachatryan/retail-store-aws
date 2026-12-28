@@ -27,3 +27,14 @@ output "hosted_zone_name_servers" {
   description = "Name servers to enter as NS records in the parent domain"
   value       = aws_route53_zone.main.name_servers
 }
+
+# Stored as GitHub variables, not secrets: an ARN is not a credential
+output "github_role_arns" {
+  description = "Values of the GitHub variables AWS_ROLE_*"
+  value = {
+    AWS_ROLE_ECR_PUSH = aws_iam_role.ecr_push.arn
+    AWS_ROLE_TF_PLAN  = aws_iam_role.tf_plan.arn
+    AWS_ROLE_TF_APPLY = aws_iam_role.tf_apply.arn
+    AWS_ROLE_DEPLOY   = aws_iam_role.deploy.arn
+  }
+}
