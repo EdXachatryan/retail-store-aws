@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -41,8 +42,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
+// Demo and debugging endpoints without any login: off unless switched on
 @Controller
 @RequestMapping("/utility")
+@ConditionalOnProperty(prefix = "retail.ui.utility", name = "enabled")
 public class UtilityController {
 
   private final ApplicationContext context;

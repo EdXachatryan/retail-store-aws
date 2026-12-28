@@ -30,10 +30,11 @@ The following environment variables are available for configuring the service:
 | `RETAIL_UI_CHAT_OPENAI_BASE_URL`  | Base URL for OpenAI endpoint                                                                           | `http://localhost:8888` |
 | `RETAIL_UI_CHAT_OPENAI_API_KEY`   | API key for OpenAI endpoint                                                                            | `""`                    |
 | `RETAIL_UI_SEARCH_ENABLED`        | Enable catalog search functionality                                                                    | `false`                 |
+| `RETAIL_UI_UTILITY_ENABLED`       | Enable the `/utility` and `/proxy` endpoints. They have no login, never enable on a public site        | `false`                 |
 
 ## Endpoints
 
-Several "utility" endpoints are provided with useful functionality for various scenarios:
+Several "utility" endpoints are provided with useful functionality for various scenarios. They are disabled by default (404), set `RETAIL_UI_UTILITY_ENABLED=true` to use them locally:
 
 | Method | Name                           | Description                                                                 |
 | ------ | ------------------------------ | --------------------------------------------------------------------------- |
@@ -44,6 +45,7 @@ Several "utility" endpoints are provided with useful functionality for various s
 | `POST` | `/utility/store`               | Write the payload to a file and return a hash                               |
 | `GET`  | `/utility/store/{hash}`        | Return the payload from the file system previously written                  |
 | `GET`  | `/utility/stress/{iterations}` | Stress the CPU with the number of iterations increasing the CPU consumption |
+| `GET`  | `/proxy/{service}/**`          | Forward the request to `catalog`, `carts`, `checkout` or `orders`           |
 
 ## Running
 

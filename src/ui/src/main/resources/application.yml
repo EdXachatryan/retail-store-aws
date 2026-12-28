@@ -22,6 +22,10 @@ retail:
       recommendations: # http://localhost:8086
     search:
       enabled: false
+    utility:
+      # /utility/** and /proxy/** have no login: anyone who can reach the UI
+      # could stop it or read all orders. Never enable on a public site.
+      enabled: false
     chat:
       enabled: false
       temperature: 0.6

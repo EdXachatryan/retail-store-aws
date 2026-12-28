@@ -20,6 +20,7 @@ package com.amazon.sample.ui.web;
 
 import com.amazon.sample.ui.config.EndpointProperties;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.cloud.gateway.webflux.ProxyExchange;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -28,8 +29,10 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import reactor.core.publisher.Mono;
 
+// Demo and debugging endpoints without any login: off unless switched on
 @Controller
 @RequestMapping("/proxy")
+@ConditionalOnProperty(prefix = "retail.ui.utility", name = "enabled")
 public class ProxyController {
 
   @Autowired
