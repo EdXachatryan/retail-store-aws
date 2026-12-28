@@ -1,0 +1,78 @@
+# Values for the umbrella chart src/app/chart when the store runs on AWS.
+# Endpoints, table/queue names and image tags are NOT here: deploy.sh reads them
+# from SSM (/retail-edik/app-settings, written by Terraform) and passes them
+# with --set-string. Passwords are not here either: the pods read them from the
+# catalog-db and orders-db Secrets, which Terraform creates.
+
+cart:
+  fullnameOverride: carts
+  serviceAccount:
+    create: true
+    name: carts # EKS Pod Identity association -> role retail-edik-carts
+  app:
+    persistence:
+      provider: dynamodb
+      dynamodb:
+        createTable: false # table is managed by Terraform
+
+catalog:
+  fullnameOverride: catalog
+  app:
+    persistence:
+      provider: mysql
+      database: catalog
+      secret:
+        create: false
+        name: catalog-db
+
+checkout:
+  fullnameOverride: checkout
+  app:
+    persistence:
+      provider: redis
+      redis:
+        tls: true # ElastiCache has in-transit encryption on
+    # The sample's umbrella values put this under checkout.retail.checkout.endpoints,
+    # which the checkout chart never reads, so checkout silently used a mock
+    # orders service. The chart reads app.endpoints.orders.
+    endpoints:
+      orders: http://orders:80
+
+orders:
+  fullnameOverride: orders
+  serviceAccount:
+    create: true
+    name: orders # EKS Pod Identity association -> role retail-edik-orders
+  app:
+    persistence:
+      provider: postgres
+      database: orders
+      secret:
+        create: false
+        name: orders-db
+    messaging:
+      provider: sqs
+      rabbitmq:
+        secret:
+          create: false
+
+ui:
+  fullnameOverride: ui
+  app:
+    endpoints:
+      catalog: http://catalog:80
+      carts: http://carts:80
+      checkout: http://checkout:80
+      orders: http://orders:80
+  ingress:
+    enabled: true
+    className: alb # IngressClass created by Terraform, ALB run by EKS Auto Mode
+    # The host name (ui.ingress.hosts) and the ACM certificate ARN
+    # (alb.ingress.kubernetes.io/certificate-arn) come from SSM /retail-edik/domain
+    # via deploy.sh. TLS ends at the ALB; plain HTTP is redirected to HTTPS.
+    annotations:
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/healthcheck-path: /actuator/health/liveness
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+      alb.ingress.kubernetes.io/ssl-redirect: "443"
+      alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
