@@ -1,0 +1,13 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+
+# The root .gitignore ignores these files, but both stacks need them in git:
+# the lock file pins the provider versions for the pipeline, and
+# terraform.tfvars holds only public GitHub IDs, no secrets.
+!.terraform.lock.hcl
+!terraform.tfvars
