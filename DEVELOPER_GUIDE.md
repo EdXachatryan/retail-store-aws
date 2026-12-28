@@ -8,9 +8,7 @@ Clone the repository then run `yarn install` in the root.
 
 ## Structure
 
-The repository structure is as follows:
-
-TODO
+See [Repository layout](README.md#repository-layout) in the README.
 
 ## Using mise
 
