@@ -1,0 +1,98 @@
+name: deploy
+run-name: >-
+  ${{ inputs.tag && format('Deploy {0}', inputs.tag)
+  || github.event_name == 'workflow_run' && 'Deploy the new images'
+  || github.event_name == 'push' && 'Deploy changed settings'
+  || 'Deploy the newest images' }}
+
+# Deploys the application to EKS with Helm.
+#   - after every successful "build" on main (new images)
+#   - on pushes that change only deployment config (values, umbrella chart)
+#   - by hand, optionally with a specific image tag (rollback = old tag)
+# The AWS role gha-retail-edik-deploy can only find the cluster, the images and
+# the load balancer, read /retail-edik/* in SSM and update the store's DNS
+# record. Inside Kubernetes it can edit only the "retail" namespace.
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - "deploy/**"
+      - "src/app/chart/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Commit to deploy (full SHA). Leave empty for the newest images."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy the store
+    if: >-
+      vars.PLATFORM_ENABLED == 'true' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Always the tip of main: every deploy means "current settings + newest
+          # images". Checking out the built commit instead would bring back old
+          # settings if deploy/ changed while the build was running.
+          ref: main
+          fetch-depth: 0 # deploy.sh looks for the newest built commit in git history
+
+      # A push that changes services AND deploy config also triggers "build";
+      # that build's workflow_run will deploy, with images that exist by then.
+      - name: Check if the build pipeline will deploy this push
+        id: guard
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Look at everything in this push, not only its last commit. The paths
+          # are the ones that start build.yml. If the old commit is unknown
+          # (first push, force push), deploy: deploy.sh only uses finished images.
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- src/ui src/catalog src/cart src/checkout src/orders .github/workflows/build.yml; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipped: this push changes a service, so the deploy starts after its build"
+          fi
+
+      - name: Log in to AWS (OIDC, role gha-retail-edik-deploy)
+        if: steps.guard.outputs.skip != 'true'
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_DEPLOY }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: deploy-${{ github.run_id }}
+
+      - name: Install or update the application
+        if: steps.guard.outputs.skip != 'true'
+        shell: bash # explicit "bash" adds -o pipefail, so a failing deploy is not hidden by tee
+        env:
+          TAG: ${{ inputs.tag }}
+        run: deploy/deploy.sh "$TAG" | tee deploy.log
+
+      - name: Write the run summary
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          echo "### Deployed" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "image tag|store URL" deploy.log | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
