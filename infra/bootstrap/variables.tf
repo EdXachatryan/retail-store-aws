@@ -16,6 +16,12 @@ variable "github_repo" {
   default     = "EdXachatryan/retail-store-aws"
 }
 
+variable "domain" {
+  description = "Domain of the store. A public Route53 zone with this name must already exist."
+  type        = string
+  default     = "edretail.c-loud.am"
+}
+
 variable "services" {
   description = "Application services that get an ECR repository"
   type        = list(string)
