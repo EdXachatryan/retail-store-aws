@@ -1,0 +1,188 @@
+name: infra
+run-name: >-
+  ${{ inputs.action == 'destroy' && 'Destroy the platform'
+  || github.event_name == 'pull_request' && format('Plan: {0}', github.event.pull_request.title)
+  || inputs.action == 'apply' && 'Apply the platform'
+  || 'Apply changes pushed to main' }}
+
+# Terraform for infra/platform (VPC, EKS, RDS, ElastiCache, DynamoDB, SQS, IAM).
+#   pull_request      -> checks without AWS access, then a plan with the read-only
+#                        role after the owner approved it, nothing changes
+#   push to main      -> plan + apply with the apply role
+#   manual "destroy"  -> remove the application, then terraform destroy
+#
+# Cost switch: the repository variable PLATFORM_ENABLED must be "true" for
+# apply to run. Set it to "false" (gh variable set PLATFORM_ENABLED --body false)
+# and run "destroy" to stop paying when nobody is working on the project.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "infra/platform/**"
+      - ".github/workflows/infra.yml"
+  pull_request:
+    paths:
+      - "infra/platform/**"
+      - ".github/workflows/infra.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "apply = create or update the platform, destroy = delete it with all its data"
+        type: choice
+        options: [apply, destroy]
+        default: apply
+
+permissions:
+  contents: read
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_VERSION: 1.17.2
+  WORKDIR: infra/platform
+
+jobs:
+  # No AWS access, so it needs no approval
+  check:
+    name: Check the Terraform code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ env.WORKDIR }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+      - name: Download providers and modules
+        run: terraform init -backend=false
+      - name: Validate the configuration
+        run: terraform validate
+
+  # The plan reads the state, which contains the database passwords. The
+  # environment "terraform-plan" makes GitHub wait for the owner's approval
+  # before this job starts; without it AWS refuses the role. Read the changes of
+  # the pull request before approving.
+  plan:
+    name: Plan (needs approval)
+    if: github.event_name == 'pull_request'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: terraform-plan
+    concurrency:
+      group: terraform-plan-${{ github.ref }} # a new push replaces the waiting plan
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: ${{ env.WORKDIR }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Log in to AWS (read-only plan role)
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TF_PLAN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: infra-plan-${{ github.run_id }}
+      - name: Connect to the Terraform state
+        run: terraform init
+      # -lock=false: the role cannot write to the state bucket, and a preview
+      # that is never applied does not need the lock
+      - name: Show what would change
+        run: terraform plan -lock=false
+
+  terraform:
+    name: ${{ inputs.action == 'destroy' && 'Destroy' || 'Plan and apply' }}
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: terraform-platform # never two applies on the same state
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'apply' }}
+    defaults:
+      run:
+        working-directory: ${{ env.WORKDIR }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Log in to AWS (apply role)
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_TF_APPLY }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: infra-${{ github.run_id }}
+          role-duration-seconds: 7200
+
+      - name: Connect to the Terraform state
+        run: terraform init
+
+      - name: Plan the changes
+        if: env.ACTION != 'destroy'
+        run: terraform plan -out tfplan
+
+      - name: Apply the plan
+        if: env.ACTION == 'apply' && vars.PLATFORM_ENABLED == 'true'
+        run: terraform apply tfplan
+
+      - name: Explain why nothing was applied
+        if: env.ACTION == 'apply' && vars.PLATFORM_ENABLED != 'true'
+        run: echo "::notice::Nothing was applied because the repository variable PLATFORM_ENABLED is not 'true'"
+
+      # The ALB and its security groups are created by Kubernetes, not by
+      # Terraform. They must be deleted before the VPC, so the application is
+      # removed first and we wait until its load balancer is gone.
+      - name: Remove the application and its DNS record
+        if: env.ACTION == 'destroy'
+        run: |
+          CLUSTER=retail-edik
+          if aws eks describe-cluster --name "$CLUSTER" >/dev/null 2>&1; then
+            aws eks update-kubeconfig --name "$CLUSTER"
+            for release in $(helm list -n retail -q); do helm uninstall "$release" -n retail --wait --timeout 10m; done
+            kubectl delete ingress --all -n retail --wait=true --timeout=10m || true
+            echo "waiting until the load balancer is deleted"
+            VPC=$(aws eks describe-cluster --name "$CLUSTER" --query cluster.resourcesVpcConfig.vpcId --output text)
+            for _ in $(seq 1 30); do
+              remaining=$(aws elbv2 describe-load-balancers --query "length(LoadBalancers[?VpcId=='$VPC'])" --output text)
+              [ "$remaining" = "0" ] && break
+              sleep 20
+            done
+          fi
+          # deploy.sh pointed the domain at the ALB; remove that record so it
+          # does not point at a load balancer that no longer exists
+          DOMAIN_SETTINGS=$(aws ssm get-parameter --name /retail-edik/domain --query Parameter.Value --output text)
+          DOMAIN=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["domain"])' "$DOMAIN_SETTINGS")
+          ZONE=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["hostedZoneId"])' "$DOMAIN_SETTINGS")
+          RECORD=$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE" \
+            --query "ResourceRecordSets[?Name=='$DOMAIN.' && Type=='A'] | [0]" --output json)
+          if [ "$RECORD" != "null" ]; then
+            aws route53 change-resource-record-sets --hosted-zone-id "$ZONE" \
+              --change-batch "{\"Changes\":[{\"Action\":\"DELETE\",\"ResourceRecordSet\":$RECORD}]}"
+          fi
+
+      - name: Destroy the platform
+        if: env.ACTION == 'destroy'
+        run: terraform destroy -auto-approve
