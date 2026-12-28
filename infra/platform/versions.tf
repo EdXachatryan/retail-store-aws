@@ -37,3 +37,18 @@ provider "aws" {
     }
   }
 }
+
+# Talks to the EKS API with a short-lived token from "aws eks get-token", i.e.
+# with whatever AWS identity runs Terraform (edik-admin locally, the
+# gha-retail-edik-tf-* roles in CI). Each of them has an EKS access entry.
+provider "helm" {
+  kubernetes = {
+    host                   = module.eks.cluster_endpoint
+    cluster_ca_certificate = base64decode(module.eks.cluster_certificate_authority_data)
+    exec = {
+      api_version = "client.authentication.k8s.io/v1beta1"
+      command     = "aws"
+      args        = ["eks", "get-token", "--cluster-name", module.eks.cluster_name, "--region", var.region]
+    }
+  }
+}
